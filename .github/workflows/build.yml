@@ -10,9 +10,6 @@ jobs:
   contracts-test:
     name: Foundry Contract Tests
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: contracts
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,19 +20,17 @@ jobs:
 
       - name: Run Forge Build & Tests
         run: |
-          if [ -f foundry.toml ]; then
+          if [ -f contracts/foundry.toml ]; then
+            cd contracts
             forge build
             forge test -vvv
           else
-            echo "No foundry.toml yet; skipping contract tests."
+            echo "No contracts/foundry.toml yet; skipping contract tests."
           fi
 
   android-build:
     name: Android Debug APK
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: android-app
     steps:
       - uses: actions/checkout@v4
 
@@ -47,11 +42,12 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          if [ -f gradlew ]; then
+          if [ -f android-app/gradlew ]; then
+            cd android-app
             chmod +x gradlew
             ./gradlew assembleDebug
           else
-            echo "No Gradle project yet; skipping Android build."
+            echo "No android-app/gradlew yet; skipping Android build."
           fi
 
       - name: Upload APK Artifact
