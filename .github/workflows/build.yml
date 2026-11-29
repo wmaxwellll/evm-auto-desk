@@ -40,14 +40,18 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
       - name: Build Debug APK
         run: |
-          if [ -f android-app/gradlew ]; then
+          if [ -f android-app/settings.gradle.kts ]; then
             cd android-app
-            chmod +x gradlew
-            ./gradlew assembleDebug
+            gradle assembleDebug
           else
-            echo "No android-app/gradlew yet; skipping Android build."
+            echo "No android-app/settings.gradle.kts yet; skipping Android build."
           fi
 
       - name: Upload APK Artifact
