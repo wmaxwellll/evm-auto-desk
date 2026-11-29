@@ -28,6 +28,25 @@ jobs:
             echo "No contracts/foundry.toml yet; skipping contract tests."
           fi
 
+  desk-check:
+    name: Node Desk Syntax Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check JS Syntax
+        run: |
+          if ls desk/src/*.js >/dev/null 2>&1; then
+            node --check desk/src/*.js
+          else
+            echo "No desk/src/*.js files yet; skipping check."
+          fi
+
   android-build:
     name: Android Debug APK
     runs-on: ubuntu-latest
