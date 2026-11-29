@@ -1,0 +1,15 @@
+# Secrets & environment files
+.env
+.env.*
+*.keystore
+*.jks
+local.properties
+
+# Build outputs & dependencies
+node_modules/
+out/
+cache/
+broadcast/
+.gradle/
+build/
+**/build/
