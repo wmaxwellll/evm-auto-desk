@@ -516,3 +516,66 @@ export function createReownWalletConnectAdapter({ transport = null, nowFn = () =
     listActiveSessions,
   };
 }
+
+export async function executeMultiWalletBatch({
+  sessionAdapter = null,
+  steps = [],
+  nowMs = Date.now(),
+  stopOnError = false,
+} = {}) {
+  if (!sessionAdapter || typeof sessionAdapter.sendScopedTransaction !== "function") {
+    throw new Error("executeMultiWalletBatch requires a sessionAdapter with sendScopedTransaction()");
+  }
+  if (!Array.isArray(steps)) {
+    throw new Error("steps must be an array");
+  }
+
+  const results = [];
+  let succeededCount = 0;
+  let failedCount = 0;
+
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i] || {};
+    const stepId = step.stepId || ("step-" + String(i + 1));
+    const sessionId = step.sessionId;
+    const tx = step.tx || {};
+    const stepNowMs = step.nowMs ?? nowMs;
+
+    try {
+      const receipt = await sessionAdapter.sendScopedTransaction({
+        sessionId,
+        tx,
+        nowMs: stepNowMs,
+      });
+      succeededCount += 1;
+      results.push({
+        index: i,
+        stepId,
+        sessionId,
+        status: "fulfilled",
+        receipt,
+      });
+    } catch (err) {
+      failedCount += 1;
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      results.push({
+        index: i,
+        stepId,
+        sessionId,
+        status: "rejected",
+        error: errorMessage,
+      });
+      if (stopOnError) {
+        break;
+      }
+    }
+  }
+
+  return {
+    totalSteps: steps.length,
+    succeededCount,
+    failedCount,
+    allSucceeded: failedCount === 0 && results.length === steps.length,
+    results,
+  };
+}
