@@ -1,3 +1,4 @@
+import { createCrossChainWorkflowRunner } from "./crossChainWorkflowRunner.js";
 import {
   ACCOUNT_EXECUTION_MODE,
   GAS_STRATEGY,
@@ -204,8 +205,15 @@ export function createSeamlessTradingFacade({
     const raw = typeof loopRunner.getState === "function" ? loopRunner.getState() : {};
     return {
       ...raw,
-      active: Boolean(loopActive)
-};
+      active: Boolean(loopActive),
+    workflowRunner,
+    runWorkflowUntilSettledOrPaused: async (runId, opts) => {
+      const out = await workflowRunner.runUntilSettledOrPaused(runId, opts);
+      if (typeof syncWakeContext === "function") await syncWakeContext();
+      if (typeof emitView === "function") emitView();
+      return out;
+    },
+  };
   }
 
   function resolveLastTickSummary() {
@@ -219,7 +227,13 @@ export function createSeamlessTradingFacade({
     return null;
   }
 
-  function buildViewSnapshot({ forceNonSyncing = false } = {}) {
+  
+  const workflowRunner = createCrossChainWorkflowRunner({
+    workflowEngine,
+    guardrails: typeof guardrails !== "undefined" ? guardrails : null,
+    fallbackQueue: typeof fallbackQueue !== "undefined" ? fallbackQueue : null,
+  });
+function buildViewSnapshot({ forceNonSyncing = false } = {}) {
     const activeRuleCount =
       typeof getActiveRuleCount === "function" ? Number(getActiveRuleCount() || 0) : 0;
     const lastTickSummary = resolveLastTickSummary();
@@ -611,7 +625,6 @@ export function createSeamlessTradingFacade({
       pendingApprovals: [...currentView.pendingApprovals],
     };
   }
-
   return {
     setAutonomousEnabled,
     setKeepAwakeEnabled,
@@ -650,5 +663,12 @@ export function createSeamlessTradingFacade({
     buildHumanReadablePermissionSummary,
     enforceSessionPermission,
     planChainGasStrategy,
+    workflowRunner,
+    runWorkflowUntilSettledOrPaused: async (runId, opts) => {
+      const out = await workflowRunner.runUntilSettledOrPaused(runId, opts);
+      if (typeof syncWakeContext === "function") await syncWakeContext();
+      if (typeof emitView === "function") emitView();
+      return out;
+    },
   };
 }

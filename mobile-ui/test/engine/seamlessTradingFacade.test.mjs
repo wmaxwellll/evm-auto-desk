@@ -167,3 +167,32 @@ test("seamlessTradingFacade creates, advances, and lists cross-chain workflow ru
   assert.equal(listed[0].status, "COMPLETED");
   assert.equal(listed[0].legs[2].amountIn, "245");
 });
+
+test("seamlessTradingFacade runs workflow until settled via workflowRunner", async () => {
+  const facade = createSeamlessTradingFacade({
+    workflowExecuteLeg: async ({ leg, amountIn }) => {
+      if (leg.kind === "SWAP") {
+        return { ok: true, txHash: "0xrunner-swap", amountOut: String(BigInt(amountIn) - 10n) };
+      }
+      if (leg.kind === "BRIDGE") {
+        return { ok: true, txHash: "0xrunner-bridge", amountOut: amountIn };
+      }
+      return { ok: true, txHash: "0xrunner-aave", amountOut: amountIn };
+    },
+    workflowPollBridge: async ({ leg }) => ({
+      settled: true,
+      destinationTxHash: "0xrunner-dest",
+      amountOut: leg.amountIn,
+    }),
+  });
+
+  const run = facade.createWorkflowRun({
+    rule: { id: "runner-facade-dip", amountInWei: "400" },
+    triggerWindowId: "win-runner-facade-1",
+  });
+
+  const res = await facade.runWorkflowUntilSettledOrPaused(run.runId);
+  assert.equal(res.ok, true);
+  assert.equal(res.snapshot.status, "COMPLETED");
+  assert.equal(res.snapshot.legs[2].amountIn, "390");
+});

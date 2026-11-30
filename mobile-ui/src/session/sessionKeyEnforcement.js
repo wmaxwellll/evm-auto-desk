@@ -268,3 +268,72 @@ export function planChainGasStrategy({
     reasons: ["INSUFFICIENT_NATIVE_GAS_AND_NO_SPONSORSHIP"],
   };
 }
+
+export function evaluateLegSessionGuard({
+  chainId,
+  intent,
+  session,
+  authorization = null,
+  expectedAuthNonce = null,
+  allowWildcardChainId = false,
+  chainCapabilities = {},
+  preferredMode = null,
+  spentSoFarWei = "0",
+  gasPlanInput = {},
+  nowMs = Date.now(),
+} = {}) {
+  const cid = Number(intent?.chainId ?? chainId);
+  const accountMode = resolveChainAccountMode({
+    chainId: cid,
+    chainCapabilities,
+    preferredMode,
+  });
+
+  const reasons = [];
+  if (!accountMode.ok) {
+    reasons.push(accountMode.reason);
+  }
+
+  let authCheck = { valid: true, reasons: [] };
+  if (accountMode.mode === ACCOUNT_EXECUTION_MODE.EIP_7702 || authorization != null) {
+    authCheck = validateEip7702Authorization({
+      authorization,
+      expectedChainId: cid,
+      expectedNonce: expectedAuthNonce,
+      nowMs,
+      allowWildcardChainId,
+    });
+    if (!authCheck.valid) {
+      reasons.push(...authCheck.reasons);
+    }
+  }
+
+  const permCheck = enforceSessionPermission({
+    session,
+    intent: { ...intent, chainId: cid },
+    spentSoFarWei,
+    nowMs,
+  });
+  if (!permCheck.allowed) {
+    reasons.push(...permCheck.reasons);
+  }
+
+  const gasStrategy = planChainGasStrategy({
+    chainId: cid,
+    ...gasPlanInput,
+  });
+  if (!gasStrategy.ok) {
+    reasons.push(...gasStrategy.reasons);
+  }
+
+  const uniqueReasons = Array.from(new Set(reasons));
+  return {
+    allowed: uniqueReasons.length === 0,
+    chainId: cid,
+    accountMode,
+    authorization: authCheck,
+    permission: permCheck,
+    gasStrategy,
+    reasons: uniqueReasons,
+  };
+}
