@@ -129,3 +129,41 @@ test("createSeamlessTradingFacade coordinates toggle, wake lock bar, fallback qu
   assert.equal(Boolean(pausedView.tickLoopState?.active), false);
   assert.ok(barTitles.length >= 2);
 });
+
+test("seamlessTradingFacade creates, advances, and lists cross-chain workflow runs", async () => {
+  const facade = createSeamlessTradingFacade({
+    workflowExecuteLeg: async ({ leg, amountIn }) => {
+      if (leg.kind === "SWAP") {
+        return { ok: true, txHash: "0xfacade-swap", amountOut: String(BigInt(amountIn) - 5n) };
+      }
+      if (leg.kind === "BRIDGE") {
+        return { ok: true, txHash: "0xfacade-bridge", amountOut: amountIn };
+      }
+      return { ok: true, txHash: "0xfacade-aave", amountOut: amountIn };
+    },
+    workflowPollBridge: async ({ leg }) => ({
+      settled: true,
+      destinationTxHash: "0xfacade-dest",
+      amountOut: leg.amountIn,
+    }),
+  });
+
+  const run = facade.createWorkflowRun({
+    rule: { id: "facade-eth-dip", amountInWei: "250" },
+    triggerWindowId: "win-facade-1",
+  });
+
+  assert.ok(run && run.runId);
+  assert.equal(facade.listWorkflowRuns().length, 1);
+
+  await facade.advanceWorkflowRun(run.runId); // Leg 1: SWAP -> 245
+  await facade.advanceWorkflowRun(run.runId); // Leg 2: BRIDGE -> IN_FLIGHT_BRIDGE
+  await facade.advanceWorkflowRun(run.runId); // Leg 2: pollBridge settled -> Leg 3
+  await facade.advanceWorkflowRun(run.runId); // Leg 3: AAVE_SUPPLY -> COMPLETED
+
+  const listed = facade.listWorkflowRuns();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].runId, run.runId);
+  assert.equal(listed[0].status, "COMPLETED");
+  assert.equal(listed[0].legs[2].amountIn, "245");
+});

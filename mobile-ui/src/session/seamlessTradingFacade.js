@@ -1,3 +1,4 @@
+import { createCrossChainWorkflowEngine } from "./crossChainWorkflowEngine.js";
 import { createRunnerStartController } from "./runnerStartController.js";
 import { createInteractiveFallbackQueue } from "./interactiveFallbackQueue.js";
 import {
@@ -113,7 +114,11 @@ export function createSeamlessTradingFacade({
   onExecuteInteractive = null,
   onStateChange = null,
   onLiveBarUpdate = null,
+  workflowEngine: injectedWorkflowEngine = null,
+  workflowExecuteLeg = null,
+  workflowPollBridge = null,
 } = {}) {
+
   const controller =
     startController ||
     createRunnerStartController({
@@ -140,6 +145,14 @@ export function createSeamlessTradingFacade({
   const guardrails =
     guardrailsController ||
     createDeviceGuardrailsController(guardrailConfig || {});
+
+  const workflowEngine = injectedWorkflowEngine || createCrossChainWorkflowEngine({
+    guardrails: typeof guardrails !== "undefined" ? guardrails : null,
+    fallbackQueue: typeof fallbackQueue !== "undefined" ? fallbackQueue : null,
+    receiptLedger: typeof receiptLedger !== "undefined" ? receiptLedger : null,
+    executeLeg: workflowExecuteLeg,
+    pollBridge: workflowPollBridge,
+  });
 
   const listeners = new Set();
   if (typeof onStateChange === "function") {
@@ -182,8 +195,8 @@ export function createSeamlessTradingFacade({
     const raw = typeof loopRunner.getState === "function" ? loopRunner.getState() : {};
     return {
       ...raw,
-      active: Boolean(loopActive),
-    };
+      active: Boolean(loopActive)
+};
   }
 
   function resolveLastTickSummary() {
@@ -611,5 +624,15 @@ export function createSeamlessTradingFacade({
     stopBackgroundSync,
     subscribe,
     getViewState,
+    workflowEngine,
+    createWorkflowRun: (args) => workflowEngine.createOrGetRun(args),
+    advanceWorkflowRun: async (runId) => {
+      const out = await workflowEngine.advanceRun(runId);
+      if (typeof syncWakeContext === "function") await syncWakeContext();
+      if (typeof emitView === "function") emitView();
+      return out;
+    },
+    getWorkflowRun: (runId) => workflowEngine.getRun(runId),
+    listWorkflowRuns: () => workflowEngine.listRuns(),
   };
 }
