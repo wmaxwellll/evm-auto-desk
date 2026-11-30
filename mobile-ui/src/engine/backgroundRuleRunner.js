@@ -1,3 +1,4 @@
+import { evaluateAutoRevokeAllowances, evaluateInactivitySweepRule } from "./safetyFirewallEvaluator.js";
 import { evaluateBracketAndGasRule } from "./bracketAndGasRuleEngine.js";
 import { createAuditEntry, appendAuditEntry } from "../session/executionAuditJournal.js";
 
@@ -45,6 +46,7 @@ export async function runBoundedRuleTick({
   onTrigger = null,
   auditEntries = [],
 } = {}) {
+  const __fwTickInput = (typeof arguments !== "undefined" && arguments[0] && typeof arguments[0] === "object" ? arguments[0] : {});
   const ruleList = Array.isArray(rules) ? rules : [];
   const capPerTick = Math.max(0, Math.floor(Number(maxTriggersPerTick) || 0));
   const iterLimit = Math.max(1, Math.min(ruleList.length || 1, Math.floor(Number(maxIterations) || 50)));
@@ -145,11 +147,138 @@ export async function runBoundedRuleTick({
   }
 
   return {
+    ...(() => {
+      const __fw = evaluateFirewallForTick({
+        nowMs: __fwTickInput.nowMs,
+        maxTriggersPerTick: __fwTickInput.maxTriggersPerTick,
+        existingTriggerCount: (typeof triggeredCount !== "undefined" ? triggeredCount : 0),
+        rules: __fwTickInput.rules,
+        telemetryByRule: __fwTickInput.telemetryByRule,
+        allowances: __fwTickInput.allowances,
+        flaggedSpenders: __fwTickInput.flaggedSpenders,
+        inactivityRule: __fwTickInput.inactivityRule,
+      });
+      return {
+        triggeredCount: __fw.triggersUsed,
+        haltedByCap: (typeof haltedByCap !== "undefined" ? haltedByCap : false) || __fw.haltedByCap,
+        firewallAlerts: __fw.firewallAlerts,
+        firewallActions: __fw.firewallActions,
+      };
+    })(),
     evaluatedCount: count,
     triggeredCount: triggered.length,
     haltedByCap,
     triggered,
     results,
     auditEntries: nextAudit,
+  };
+}
+
+function evaluateFirewallForTick({
+  nowMs = Date.now(),
+  maxTriggersPerTick = 3,
+  existingTriggerCount = 0,
+  rules = [],
+  telemetryByRule = {},
+  allowances = [],
+  flaggedSpenders = [],
+  inactivityRule = null,
+} = {}) {
+  const cap = Number.isFinite(Number(maxTriggersPerTick)) && Number(maxTriggersPerTick) >= 0
+    ? Number(maxTriggersPerTick)
+    : Number.POSITIVE_INFINITY;
+  let triggersUsed = Number(existingTriggerCount) || 0;
+  let haltedByCap = false;
+  const firewallAlerts = [];
+  const firewallActions = [];
+
+  const mergedFlagged = new Set(
+    (Array.isArray(flaggedSpenders) ? flaggedSpenders : []).map((a) => String(a).toLowerCase())
+  );
+  for (const r of Array.isArray(rules) ? rules : []) {
+    if (Array.isArray(r?.flaggedSpenders)) {
+      for (const addr of r.flaggedSpenders) mergedFlagged.add(String(addr).toLowerCase());
+    }
+    if (r?.type === "AUTO_REVOKE" && Array.isArray(r?.spenders)) {
+      for (const addr of r.spenders) mergedFlagged.add(String(addr).toLowerCase());
+    }
+  }
+
+  const revokeEval = evaluateAutoRevokeAllowances({
+    allowances,
+    flaggedSpenders: [...mergedFlagged],
+  });
+
+  if (revokeEval.shouldRevoke) {
+    for (const rev of revokeEval.revocations) {
+      if (triggersUsed >= cap) {
+        haltedByCap = true;
+        break;
+      }
+      triggersUsed += 1;
+      firewallActions.push(rev);
+    }
+    firewallAlerts.push({
+      kind: "AUTO_REVOKE",
+      count: revokeEval.revocations.length,
+      queued: firewallActions.filter((a) => a.kind === "REVOKE_ALLOWANCE").length,
+    });
+  }
+
+  const candidateInactivityRules = [];
+  if (inactivityRule && typeof inactivityRule === "object") {
+    candidateInactivityRules.push(inactivityRule);
+  }
+  for (const r of Array.isArray(rules) ? rules : []) {
+    if (r?.type === "DEAD_MANS_SWITCH" || r?.type === "INACTIVITY_SWEEP" || r?.inactivitySweep) {
+      candidateInactivityRules.push({
+        ...(r.inactivitySweep || r),
+        ruleId: r.id || r.ruleId || "inactivity_rule",
+        chainId: r.chainId ?? r.inactivitySweep?.chainId ?? null,
+      });
+    }
+  }
+
+  for (const cfg of candidateInactivityRules) {
+    const telemetry = cfg.ruleId && telemetryByRule?.[cfg.ruleId] ? telemetryByRule[cfg.ruleId] : {};
+    const lastActivityAtMs =
+      cfg.lastActivityAtMs ?? telemetry.lastActivityAtMs ?? cfg.lastActiveAtMs ?? null;
+    const sweepRes = evaluateInactivitySweepRule({
+      account: cfg.account ?? telemetry.account ?? null,
+      chainId: cfg.chainId ?? null,
+      lastActivityAtMs,
+      inactivityThresholdMs: cfg.inactivityThresholdMs,
+      nowMs,
+      sweepDestination: cfg.sweepDestination,
+      balances: cfg.balances ?? telemetry.balances ?? [],
+    });
+
+    if (sweepRes.triggered) {
+      if (triggersUsed >= cap) {
+        haltedByCap = true;
+        break;
+      }
+      triggersUsed += 1;
+      firewallActions.push({
+        kind: "INACTIVITY_SWEEP",
+        ruleId: cfg.ruleId || "inactivity_rule",
+        chainId: cfg.chainId ?? null,
+        sweepDestination: sweepRes.sweepDestination,
+        sweepActions: sweepRes.sweepActions,
+        elapsedMs: sweepRes.elapsedMs,
+      });
+      firewallAlerts.push({
+        kind: "INACTIVITY_SWEEP",
+        ruleId: cfg.ruleId || "inactivity_rule",
+        sweepCount: sweepRes.sweepActions.length,
+      });
+    }
+  }
+
+  return {
+    triggersUsed,
+    haltedByCap,
+    firewallAlerts,
+    firewallActions,
   };
 }
