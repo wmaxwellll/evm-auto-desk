@@ -1,3 +1,12 @@
+import {
+  ACCOUNT_EXECUTION_MODE,
+  GAS_STRATEGY,
+  resolveChainAccountMode,
+  validateEip7702Authorization,
+  buildHumanReadablePermissionSummary,
+  enforceSessionPermission,
+  planChainGasStrategy,
+} from "./sessionKeyEnforcement.js";
 import { createCrossChainWorkflowEngine } from "./crossChainWorkflowEngine.js";
 import { createRunnerStartController } from "./runnerStartController.js";
 import { createInteractiveFallbackQueue } from "./interactiveFallbackQueue.js";
@@ -634,5 +643,12 @@ export function createSeamlessTradingFacade({
     },
     getWorkflowRun: (runId) => workflowEngine.getRun(runId),
     listWorkflowRuns: () => workflowEngine.listRuns(),
+    ACCOUNT_EXECUTION_MODE,
+    GAS_STRATEGY,
+    resolveChainAccountMode,
+    validateEip7702Authorization,
+    buildHumanReadablePermissionSummary,
+    enforceSessionPermission,
+    planChainGasStrategy,
   };
 }
