@@ -83,6 +83,54 @@ export function deriveAppTradingViewState({
   });
 
   return {
+    runWorkflowTickCycle: async (opts = {}) => {
+      if (!workflowEngine || typeof workflowEngine.listRuns !== "function" || !workflowRunner) {
+        return { processed: 0, results: [] };
+      }
+      const runs = workflowEngine.listRuns() || [];
+      const activeRuns = runs.filter(
+        (r) =>
+          r &&
+          (r.status === "RUNNING" ||
+            r.status === "PENDING" ||
+            r.status === "IN_FLIGHT_BRIDGE" ||
+            r.status === "ACTIVE")
+      );
+      const results = [];
+      for (const run of activeRuns) {
+        const runId = run.runId || run.id;
+        if (!runId) continue;
+        const out = await workflowRunner.runUntilSettledOrPaused(runId, opts);
+        if (receiptLedger && typeof receiptLedger === "object") {
+          const recordFn =
+            typeof receiptLedger.recordReceipt === "function"
+              ? receiptLedger.recordReceipt.bind(receiptLedger)
+              : typeof receiptLedger.record === "function"
+                ? receiptLedger.record.bind(receiptLedger)
+                : typeof receiptLedger.append === "function"
+                  ? receiptLedger.append.bind(receiptLedger)
+                  : null;
+          if (recordFn) {
+            await recordFn({
+              idempotencyKey: `workflow:${runId}:${out?.snapshot?.status || "tick"}:${out?.snapshot?.activeLegIndex ?? 0}`,
+              runId,
+              kind: "CROSS_CHAIN_WORKFLOW",
+              status: out?.snapshot?.status || "UNKNOWN",
+              ok: Boolean(out?.ok || out?.inFlightBridge),
+              reasons: out?.reasons || [],
+              txHash: out?.txHash || out?.snapshot?.lastTxHash || null,
+              timestampMs: typeof nowFn === "function" ? nowFn() : Date.now(),
+            });
+          }
+        }
+        results.push({ runId, result: out });
+      }
+      if (results.length > 0) {
+        if (typeof syncWakeContext === "function") await syncWakeContext();
+        if (typeof emitView === "function") emitView();
+      }
+      return { processed: results.length, results };
+    },
     mode,
     isEnabled,
     statusLabel,
@@ -208,6 +256,54 @@ export function createSeamlessTradingFacade({
       ...raw,
       active: Boolean(loopActive),
     workflowRunner,
+    runWorkflowTickCycle: async (opts = {}) => {
+      if (!workflowEngine || typeof workflowEngine.listRuns !== "function" || !workflowRunner) {
+        return { processed: 0, results: [] };
+      }
+      const runs = workflowEngine.listRuns() || [];
+      const activeRuns = runs.filter(
+        (r) =>
+          r &&
+          (r.status === "RUNNING" ||
+            r.status === "PENDING" ||
+            r.status === "IN_FLIGHT_BRIDGE" ||
+            r.status === "ACTIVE")
+      );
+      const results = [];
+      for (const run of activeRuns) {
+        const runId = run.runId || run.id;
+        if (!runId) continue;
+        const out = await workflowRunner.runUntilSettledOrPaused(runId, opts);
+        if (receiptLedger && typeof receiptLedger === "object") {
+          const recordFn =
+            typeof receiptLedger.recordReceipt === "function"
+              ? receiptLedger.recordReceipt.bind(receiptLedger)
+              : typeof receiptLedger.record === "function"
+                ? receiptLedger.record.bind(receiptLedger)
+                : typeof receiptLedger.append === "function"
+                  ? receiptLedger.append.bind(receiptLedger)
+                  : null;
+          if (recordFn) {
+            await recordFn({
+              idempotencyKey: `workflow:${runId}:${out?.snapshot?.status || "tick"}:${out?.snapshot?.activeLegIndex ?? 0}`,
+              runId,
+              kind: "CROSS_CHAIN_WORKFLOW",
+              status: out?.snapshot?.status || "UNKNOWN",
+              ok: Boolean(out?.ok || out?.inFlightBridge),
+              reasons: out?.reasons || [],
+              txHash: out?.txHash || out?.snapshot?.lastTxHash || null,
+              timestampMs: typeof nowFn === "function" ? nowFn() : Date.now(),
+            });
+          }
+        }
+        results.push({ runId, result: out });
+      }
+      if (results.length > 0) {
+        if (typeof syncWakeContext === "function") await syncWakeContext();
+        if (typeof emitView === "function") emitView();
+      }
+      return { processed: results.length, results };
+    },
     runWorkflowUntilSettledOrPaused: async (runId, opts) => {
       const out = await workflowRunner.runUntilSettledOrPaused(runId, opts);
       if (typeof syncWakeContext === "function") await syncWakeContext();
@@ -610,6 +706,54 @@ function buildViewSnapshot({ forceNonSyncing = false } = {}) {
     });
     emitView();
     return {
+    runWorkflowTickCycle: async (opts = {}) => {
+      if (!workflowEngine || typeof workflowEngine.listRuns !== "function" || !workflowRunner) {
+        return { processed: 0, results: [] };
+      }
+      const runs = workflowEngine.listRuns() || [];
+      const activeRuns = runs.filter(
+        (r) =>
+          r &&
+          (r.status === "RUNNING" ||
+            r.status === "PENDING" ||
+            r.status === "IN_FLIGHT_BRIDGE" ||
+            r.status === "ACTIVE")
+      );
+      const results = [];
+      for (const run of activeRuns) {
+        const runId = run.runId || run.id;
+        if (!runId) continue;
+        const out = await workflowRunner.runUntilSettledOrPaused(runId, opts);
+        if (receiptLedger && typeof receiptLedger === "object") {
+          const recordFn =
+            typeof receiptLedger.recordReceipt === "function"
+              ? receiptLedger.recordReceipt.bind(receiptLedger)
+              : typeof receiptLedger.record === "function"
+                ? receiptLedger.record.bind(receiptLedger)
+                : typeof receiptLedger.append === "function"
+                  ? receiptLedger.append.bind(receiptLedger)
+                  : null;
+          if (recordFn) {
+            await recordFn({
+              idempotencyKey: `workflow:${runId}:${out?.snapshot?.status || "tick"}:${out?.snapshot?.activeLegIndex ?? 0}`,
+              runId,
+              kind: "CROSS_CHAIN_WORKFLOW",
+              status: out?.snapshot?.status || "UNKNOWN",
+              ok: Boolean(out?.ok || out?.inFlightBridge),
+              reasons: out?.reasons || [],
+              txHash: out?.txHash || out?.snapshot?.lastTxHash || null,
+              timestampMs: typeof nowFn === "function" ? nowFn() : Date.now(),
+            });
+          }
+        }
+        results.push({ runId, result: out });
+      }
+      if (results.length > 0) {
+        if (typeof syncWakeContext === "function") await syncWakeContext();
+        if (typeof emitView === "function") emitView();
+      }
+      return { processed: results.length, results };
+    },
       ok: false,
       status: "BLOCKED",
       reasons: result?.reasons || ["BLOCKED"],
@@ -660,8 +804,61 @@ function buildViewSnapshot({ forceNonSyncing = false } = {}) {
       tickLoopState: loopState ? { ...loopState } : currentView.tickLoopState,
       liveBar: { ...currentView.liveBar },
       pendingApprovals: [...currentView.pendingApprovals],
-    };
+    runWorkflowTickCycle,
+  };
   }
+
+  async function recordWorkflowReceipt(runId, result, statusTag) {
+    if (!receiptLedger || typeof receiptLedger !== "object") return;
+    const recordFn =
+      typeof receiptLedger.recordReceipt === "function"
+        ? receiptLedger.recordReceipt.bind(receiptLedger)
+        : typeof receiptLedger.record === "function"
+          ? receiptLedger.record.bind(receiptLedger)
+          : typeof receiptLedger.append === "function"
+            ? receiptLedger.append.bind(receiptLedger)
+            : null;
+    if (!recordFn) return;
+    await recordFn({
+      idempotencyKey: `workflow:${runId}:${statusTag || result?.snapshot?.status || "tick"}:${result?.snapshot?.activeLegIndex ?? 0}`,
+      runId,
+      kind: "CROSS_CHAIN_WORKFLOW",
+      status: statusTag || result?.snapshot?.status || "UNKNOWN",
+      ok: Boolean(result?.ok || result?.inFlightBridge),
+      reasons: result?.reasons || [],
+      txHash: result?.txHash || result?.snapshot?.lastTxHash || null,
+      timestampMs: typeof nowFn === "function" ? nowFn() : Date.now(),
+    });
+  }
+
+  async function runWorkflowTickCycle(opts = {}) {
+    if (!workflowEngine || typeof workflowEngine.listRuns !== "function" || !workflowRunner) {
+      return { processed: 0, results: [] };
+    }
+    const runs = workflowEngine.listRuns() || [];
+    const activeRuns = runs.filter(
+      (r) =>
+        r &&
+        (r.status === "RUNNING" ||
+          r.status === "PENDING" ||
+          r.status === "IN_FLIGHT_BRIDGE" ||
+          r.status === "ACTIVE")
+    );
+    const results = [];
+    for (const run of activeRuns) {
+      const runId = run.runId || run.id;
+      if (!runId) continue;
+      const out = await workflowRunner.runUntilSettledOrPaused(runId, opts);
+      await recordWorkflowReceipt(runId, out, out?.snapshot?.status);
+      results.push({ runId, result: out });
+    }
+    if (results.length > 0) {
+      if (typeof syncWakeContext === "function") await syncWakeContext();
+      if (typeof emitView === "function") emitView();
+    }
+    return { processed: results.length, results };
+  }
+
   return {
     setAutonomousEnabled,
     setKeepAwakeEnabled,
@@ -701,6 +898,55 @@ function buildViewSnapshot({ forceNonSyncing = false } = {}) {
     enforceSessionPermission,
     planChainGasStrategy,
     workflowRunner,
+    runWorkflowTickCycle: async (opts = {}) => {
+      const activeLedger = typeof receiptLedger !== "undefined" && receiptLedger ? receiptLedger : (typeof ledger !== "undefined" ? ledger : null);
+      if (!workflowEngine || typeof workflowEngine.listRuns !== "function" || !workflowRunner) {
+        return { processed: 0, results: [] };
+      }
+      const runs = workflowEngine.listRuns() || [];
+      const activeRuns = runs.filter(
+        (r) =>
+          r &&
+          (r.status === "RUNNING" ||
+            r.status === "PENDING" ||
+            r.status === "IN_FLIGHT_BRIDGE" ||
+            r.status === "ACTIVE")
+      );
+      const results = [];
+      for (const run of activeRuns) {
+        const runId = run.runId || run.id;
+        if (!runId) continue;
+        const out = await workflowRunner.runUntilSettledOrPaused(runId, opts);
+        if (activeLedger && typeof activeLedger === "object") {
+          const recordFn =
+            typeof activeLedger.recordReceipt === "function"
+              ? activeLedger.recordReceipt.bind(activeLedger)
+              : typeof activeLedger.record === "function"
+                ? activeLedger.record.bind(activeLedger)
+                : typeof activeLedger.append === "function"
+                  ? activeLedger.append.bind(activeLedger)
+                  : null;
+          if (recordFn) {
+            await recordFn({
+              idempotencyKey: `workflow:${runId}:${out?.snapshot?.status || "tick"}:${out?.snapshot?.activeLegIndex ?? 0}`,
+              runId,
+              kind: "CROSS_CHAIN_WORKFLOW",
+              status: out?.snapshot?.status || "UNKNOWN",
+              ok: Boolean(out?.ok || out?.inFlightBridge),
+              reasons: out?.reasons || [],
+              txHash: out?.txHash || out?.snapshot?.lastTxHash || null,
+              timestampMs: typeof nowFn === "function" ? nowFn() : Date.now(),
+            });
+          }
+        }
+        results.push({ runId, result: out });
+      }
+      if (results.length > 0) {
+        if (typeof syncWakeContext === "function") await syncWakeContext();
+        if (typeof emitView === "function") emitView();
+      }
+      return { processed: results.length, results };
+    },
     runWorkflowUntilSettledOrPaused: async (runId, opts) => {
       const out = await workflowRunner.runUntilSettledOrPaused(runId, opts);
       if (typeof syncWakeContext === "function") await syncWakeContext();
