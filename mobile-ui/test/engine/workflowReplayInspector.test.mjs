@@ -4,6 +4,9 @@ import {
   createWorkflowReplayInspector,
   verifyHashChain,
   checkStateInvariants,
+  simulateCounterfactualReplay,
+  compareReplayHistories,
+  renderDivergenceReport,
 } from "../../src/ui/workflowReplayInspector.js";
 import { createCrossChainWorkflowEngine } from "../../src/session/crossChainWorkflowEngine.js";
 import { createSeamlessTradingFacade } from "../../src/session/seamlessTradingFacade.js";
@@ -107,4 +110,57 @@ test("verifyHashChain detects tampered frames and checkStateInvariants catches r
   assert.equal(chainCheck.ok, false);
   assert.equal(chainCheck.brokenAtTick, 1);
   assert.equal(chainCheck.reason, "FRAME_HASH_MISMATCH");
+});
+
+test("simulateCounterfactualReplay enforces bridge stall policy and reports first divergence tick", () => {
+  const baseline = createWorkflowReplayInspector({ themeId: "crtGreen" });
+
+  baseline.recordTick(
+    {
+      workflowRuns: [
+        {
+          runId: "wf-cf-1",
+          status: "IN_FLIGHT_BRIDGE",
+          activeLegIndex: 1,
+          legs: [{ kind: "SWAP" }, { kind: "BRIDGE" }],
+        },
+      ],
+    },
+    { recordedAt: 100, source: "t1" }
+  );
+
+  baseline.recordTick(
+    {
+      workflowRuns: [
+        {
+          runId: "wf-cf-1",
+          status: "IN_FLIGHT_BRIDGE",
+          activeLegIndex: 1,
+          legs: [{ kind: "SWAP" }, { kind: "BRIDGE" }],
+        },
+      ],
+    },
+    { recordedAt: 200, source: "t2" }
+  );
+
+  const sim = simulateCounterfactualReplay(
+    baseline.getHistory(),
+    { pauseBridgeStallTicks: 1, overrideStatus: "PAUSED_GUARDRAIL" },
+    { themeId: "vga91" }
+  );
+
+  assert.equal(sim.integrity.ok, true);
+  assert.equal(sim.interventions.length, 1);
+  assert.equal(sim.interventions[0].tickIndex, 2);
+  assert.equal(sim.divergence.identical, false);
+  assert.equal(sim.divergence.firstDivergenceTick, 2);
+
+  const report = renderDivergenceReport(sim.divergence);
+  assert.match(report, /FIRST TICK #2/);
+  assert.match(report, /wf-cf-1:IN_FLIGHT_BRIDGE->PAUSED_GUARDRAIL/);
+
+  const identical = compareReplayHistories(baseline.getHistory(), baseline.getHistory());
+  assert.equal(identical.identical, true);
+  assert.equal(identical.firstDivergenceTick, null);
+  assert.match(renderDivergenceReport(identical), /IDENTICAL \(2 TICKS\)/);
 });

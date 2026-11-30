@@ -20,6 +20,12 @@ function canonicalizeWorkflowItems(items = []) {
   }));
 }
 
+function extractWorkflowItemsFromFrame(frame) {
+  if (!frame || typeof frame !== "object") return [];
+  const rawItems = frame.screenModel?.workflowItems ?? frame.workflowItems ?? [];
+  return canonicalizeWorkflowItems(rawItems);
+}
+
 export function computeFrameHash({
   tickIndex,
   recordedAt,
@@ -83,7 +89,7 @@ export function verifyHashChain(frames = []) {
       };
     }
 
-    const items = frame.screenModel?.workflowItems ?? frame.workflowItems ?? [];
+    const items = extractWorkflowItemsFromFrame(frame);
     const expectedHash = computeFrameHash({
       tickIndex: frame.tickIndex,
       recordedAt: frame.recordedAt,
@@ -143,7 +149,7 @@ export function checkStateInvariants(frames = []) {
     }
 
     const model = frame?.screenModel && typeof frame.screenModel === "object" ? frame.screenModel : {};
-    const items = canonicalizeWorkflowItems(model.workflowItems ?? frame?.workflowItems ?? []);
+    const items = extractWorkflowItemsFromFrame(frame);
 
     const computedActive = items.filter((item) => item.isActive).length;
     const computedAttention = items.filter((item) => item.needsAttention).length;
@@ -253,6 +259,255 @@ function computeRunDeltas(prevItems = [], nextItems = []) {
   return changes;
 }
 
+export function simulateCounterfactualReplay(frames = [], policy = {}, options = {}) {
+  const sourceFrames = Array.isArray(frames) ? frames : [];
+  const maxActiveWorkflows =
+    typeof policy.maxActiveWorkflows === "number" && policy.maxActiveWorkflows >= 0
+      ? Math.trunc(policy.maxActiveWorkflows)
+      : Infinity;
+  const blockWhenAttentionRequired = Boolean(policy.blockWhenAttentionRequired);
+  const pauseBridgeStallTicks =
+    typeof policy.pauseBridgeStallTicks === "number" && policy.pauseBridgeStallTicks > 0
+      ? Math.trunc(policy.pauseBridgeStallTicks)
+      : Infinity;
+  const forceFallbackOnReasons = new Set(
+    Array.isArray(policy.forceFallbackOnReasons) ? policy.forceFallbackOnReasons.map(String) : []
+  );
+  const disallowedStatuses = new Set(
+    Array.isArray(policy.disallowedStatuses) ? policy.disallowedStatuses.map(String) : []
+  );
+  const targetStatus = String(policy.overrideStatus || "PAUSED_GUARDRAIL");
+  const targetBadge = String(policy.overrideBadge || "GUARDRAIL");
+
+  const inspector = createWorkflowReplayInspector({
+    themeId: options.themeId || "crtGreen",
+  });
+  const bridgeStreakByRun = new Map();
+  const interventions = [];
+
+  for (const frame of sourceFrames) {
+    const tickIndex = frame?.tickIndex ?? inspector.getHistory().length + 1;
+    const baseItems = extractWorkflowItemsFromFrame(frame);
+    let activeCountSeen = 0;
+    let anyTriggered = false;
+
+    const adjustedItems = baseItems.map((item) => {
+      const isBridge =
+        item.status === "IN_FLIGHT_BRIDGE" ||
+        item.status === "PENDING_BRIDGE" ||
+        /BRIDGE/i.test(item.legLabel);
+      const nextStreak = isBridge ? (bridgeStreakByRun.get(item.runId) || 0) + 1 : 0;
+      bridgeStreakByRun.set(item.runId, nextStreak);
+
+      const triggeredRules = [];
+      if (item.isActive) {
+        activeCountSeen += 1;
+        if (activeCountSeen > maxActiveWorkflows) {
+          triggeredRules.push(`MAX_ACTIVE_EXCEEDED(${maxActiveWorkflows})`);
+        }
+      }
+      if (blockWhenAttentionRequired && item.needsAttention) {
+        triggeredRules.push("ATTENTION_REQUIRED");
+      }
+      if (nextStreak > pauseBridgeStallTicks) {
+        triggeredRules.push(`BRIDGE_STALL_TICKS(${nextStreak}>${pauseBridgeStallTicks})`);
+      }
+      if (disallowedStatuses.has(item.status)) {
+        triggeredRules.push(`DISALLOWED_STATUS(${item.status})`);
+      }
+      const matchedReasons = (item.reasons || []).filter((r) => forceFallbackOnReasons.has(r));
+      if (matchedReasons.length > 0) {
+        triggeredRules.push(`FORCED_REASON(${matchedReasons.join(",")})`);
+      }
+
+      if (triggeredRules.length === 0) {
+        return {
+          ...item,
+          reasons: [...(item.reasons || [])],
+        };
+      }
+
+      anyTriggered = true;
+      const combinedReasons = Array.from(new Set([...(item.reasons || []), ...triggeredRules]));
+      interventions.push({
+        tickIndex,
+        runId: item.runId,
+        fromStatus: item.status,
+        toStatus: targetStatus,
+        rules: triggeredRules,
+      });
+
+      return {
+        ...item,
+        status: targetStatus,
+        badge: targetBadge,
+        isActive: false,
+        needsAttention: true,
+        reasons: combinedReasons,
+      };
+    });
+
+    if (!anyTriggered && frame?.screenModel && Array.isArray(frame.screenModel.workflowItems)) {
+      inspector.recordTick(
+        {
+          ...frame.screenModel,
+          workflowItems: baseItems,
+        },
+        {
+          recordedAt: frame?.recordedAt ?? tickIndex,
+          source: frame?.source || "tick",
+        }
+      );
+    } else {
+      inspector.recordTick(
+        {
+          workflowRuns: adjustedItems.map((item) => ({
+            runId: item.runId,
+            status: item.status,
+            badge: item.badge,
+            legLabel: item.legLabel,
+            detail: item.detail,
+            txHash: item.txHash,
+            isActive: item.isActive,
+            needsAttention: item.needsAttention,
+            reasons: item.reasons,
+            activeLegIndex: 0,
+            legs: [{ kind: item.legLabel || "STEP" }],
+          })),
+        },
+        {
+          recordedAt: frame?.recordedAt ?? tickIndex,
+          source: `counterfactual:${frame?.source || "tick"}`,
+        }
+      );
+    }
+  }
+
+  const simulatedFrames = inspector.getHistory();
+  const divergence = compareReplayHistories(sourceFrames, simulatedFrames);
+
+  return {
+    policy: {
+      maxActiveWorkflows: Number.isFinite(maxActiveWorkflows) ? maxActiveWorkflows : null,
+      blockWhenAttentionRequired,
+      pauseBridgeStallTicks: Number.isFinite(pauseBridgeStallTicks)
+        ? pauseBridgeStallTicks
+        : null,
+      forceFallbackOnReasons: Array.from(forceFallbackOnReasons),
+      disallowedStatuses: Array.from(disallowedStatuses),
+      overrideStatus: targetStatus,
+    },
+    frames: simulatedFrames,
+    interventions,
+    divergence,
+    integrity: inspector.inspectIntegrity(),
+    inspector,
+  };
+}
+
+export function compareReplayHistories(baselineFrames = [], candidateFrames = []) {
+  const left = Array.isArray(baselineFrames) ? baselineFrames : [];
+  const right = Array.isArray(candidateFrames) ? candidateFrames : [];
+  const maxLen = Math.max(left.length, right.length);
+  const tickDiffs = [];
+  let firstDivergenceTick = null;
+
+  for (let i = 0; i < maxLen; i += 1) {
+    const a = left[i] || null;
+    const b = right[i] || null;
+    const tickIndex = a?.tickIndex ?? b?.tickIndex ?? i + 1;
+
+    const aItems = extractWorkflowItemsFromFrame(a);
+    const bItems = extractWorkflowItemsFromFrame(b);
+    const aMap = new Map(aItems.map((item) => [item.runId, item]));
+    const bMap = new Map(bItems.map((item) => [item.runId, item]));
+    const allRunIds = Array.from(new Set([...aMap.keys(), ...bMap.keys()]));
+
+    const runChanges = [];
+    for (const runId of allRunIds) {
+      const ra = aMap.get(runId);
+      const rb = bMap.get(runId);
+      if (!ra && rb) {
+        runChanges.push({ runId, kind: "ADDED_IN_CANDIDATE", candidateStatus: rb.status });
+      } else if (ra && !rb) {
+        runChanges.push({ runId, kind: "REMOVED_IN_CANDIDATE", baselineStatus: ra.status });
+      } else if (ra && rb) {
+        const reasonsA = (ra.reasons || []).join(",");
+        const reasonsB = (rb.reasons || []).join(",");
+        if (
+          ra.status !== rb.status ||
+          ra.legLabel !== rb.legLabel ||
+          reasonsA !== reasonsB ||
+          ra.isActive !== rb.isActive ||
+          ra.needsAttention !== rb.needsAttention
+        ) {
+          runChanges.push({
+            runId,
+            kind: "STATE_DIVERGED",
+            baselineStatus: ra.status,
+            candidateStatus: rb.status,
+            baselineLeg: ra.legLabel,
+            candidateLeg: rb.legLabel,
+            baselineReasons: ra.reasons,
+            candidateReasons: rb.reasons,
+          });
+        }
+      }
+    }
+
+    const hashMismatch = Boolean(a?.frameHash && b?.frameHash && a.frameHash !== b.frameHash);
+    const lengthMismatch = (!a && Boolean(b)) || (Boolean(a) && !b);
+
+    if (runChanges.length > 0 || hashMismatch || lengthMismatch) {
+      if (firstDivergenceTick === null) {
+        firstDivergenceTick = tickIndex;
+      }
+      tickDiffs.push({
+        tickIndex,
+        baselineHash: a?.frameHash ?? null,
+        candidateHash: b?.frameHash ?? null,
+        hashMismatch,
+        lengthMismatch,
+        runChanges,
+      });
+    }
+  }
+
+  return {
+    identical: tickDiffs.length === 0 && left.length === right.length,
+    baselineCount: left.length,
+    candidateCount: right.length,
+    firstDivergenceTick,
+    divergentTickCount: tickDiffs.length,
+    tickDiffs,
+  };
+}
+
+export function renderDivergenceReport(comparison) {
+  if (!comparison || typeof comparison !== "object") {
+    return "=== DIVERGENCE REPORT // UNAVAILABLE ===";
+  }
+  if (comparison.identical) {
+    return `=== DIVERGENCE REPORT // IDENTICAL (${comparison.baselineCount} TICKS) ===`;
+  }
+  const lines = [
+    `=== DIVERGENCE REPORT // FIRST TICK #${comparison.firstDivergenceTick} (${comparison.divergentTickCount}/${Math.max(comparison.baselineCount, comparison.candidateCount)} TICKS DIFF) ===`,
+  ];
+  for (const diff of comparison.tickDiffs) {
+    const changeSummary = diff.runChanges
+      .map((c) =>
+        c.kind === "STATE_DIVERGED"
+          ? `${c.runId}:${c.baselineStatus}->${c.candidateStatus}`
+          : `${c.runId}:${c.kind}`
+      )
+      .join(", ");
+    lines.push(
+      `T#${diff.tickIndex} | hashDiff:${diff.hashMismatch ? "YES" : "NO"} | ${changeSummary || "LENGTH_DIFF"}`
+    );
+  }
+  return lines.join("\n");
+}
+
 export function createWorkflowReplayInspector({ themeId = "crtGreen" } = {}) {
   let activeThemeId = themeId;
   const frames = [];
@@ -352,6 +607,21 @@ export function createWorkflowReplayInspector({ themeId = "crtGreen" } = {}) {
     };
   }
 
+  function simulateCounterfactual(policy = {}, options = {}) {
+    return simulateCounterfactualReplay(frames, policy, {
+      themeId: options.themeId || activeThemeId,
+    });
+  }
+
+  function diffAgainst(otherFramesOrInspector) {
+    const otherFrames = Array.isArray(otherFramesOrInspector)
+      ? otherFramesOrInspector
+      : typeof otherFramesOrInspector?.getHistory === "function"
+        ? otherFramesOrInspector.getHistory()
+        : [];
+    return compareReplayHistories(frames, otherFrames);
+  }
+
   function renderInspectorDump(tickIndex) {
     const frame = getFrameAt(tickIndex);
     if (!frame) {
@@ -366,11 +636,12 @@ export function createWorkflowReplayInspector({ themeId = "crtGreen" } = {}) {
     const integrityLine = `CHAIN:${chain.ok ? "OK" : `FAIL(${chain.reason})`} | INVARIANTS:${
       invariants.ok ? "OK" : `VIOLATIONS(${invariants.violations.length})`
     }`;
+    const terminalText = frame.retroView?.terminalText ?? "";
     return [
       `=== FLIGHT RECORDER // TICK #${frame.tickIndex}/${frames.length} @ ${frame.recordedAt} ===`,
       integrityLine,
       deltaLine,
-      frame.retroView.terminalText,
+      terminalText,
     ].join("\n");
   }
 
@@ -390,6 +661,8 @@ export function createWorkflowReplayInspector({ themeId = "crtGreen" } = {}) {
     verifyChain,
     checkInvariants,
     inspectIntegrity,
+    simulateCounterfactual,
+    diffAgainst,
     renderInspectorDump,
     getHistory,
     clear,
