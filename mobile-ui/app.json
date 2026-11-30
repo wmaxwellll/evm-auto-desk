@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "Cntrl",
+    "slug": "cntrl-mobile-ui",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": false
+    },
+    "android": {
+      "package": "com.cntrlmoney.app",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#0B0E14"
+      }
+    },
+    "extra": {
+      "defaultDryRun": true,
+      "eas": {
+        "projectId": "fdde1355-9fcd-4291-8137-6fd82bdd303b"
+      }
+    }
+  }
+}

@@ -1,0 +1,138 @@
+import { evaluateExecutionPolicy } from "../policy/policyEnforcer.js";
+
+export function createWorkflowRun({
+  runId,
+  ruleId,
+  idempotencyKey = null,
+  createdAtMs = Date.now(),
+  steps = [],
+} = {}) {
+  return {
+    runId: runId || `wf-${createdAtMs}`,
+    ruleId: ruleId || "unknown-rule",
+    idempotencyKey,
+    status: "running",
+    currentStepIndex: 0,
+    createdAt: new Date(createdAtMs).toISOString(),
+    updatedAt: new Date(createdAtMs).toISOString(),
+    steps: steps.map((step, index) => ({
+      index,
+      kind: step?.kind || "STEP",
+      chainId: Number(step?.chainId ?? 0),
+      to: step?.to || "",
+      valueWei: String(step?.valueWei ?? "0"),
+      data: step?.data || "0x",
+      expectedOutWei:
+        step?.expectedOutWei != null && step?.expectedOutWei !== ""
+          ? String(step.expectedOutWei)
+          : null,
+      amountOutMinimumWei:
+        step?.amountOutMinimumWei != null && step?.amountOutMinimumWei !== ""
+          ? String(step.amountOutMinimumWei)
+          : null,
+      maxSlippageBps:
+        step?.maxSlippageBps != null && step?.maxSlippageBps !== ""
+          ? Number(step.maxSlippageBps)
+          : null,
+      status: step?.status || "pending",
+      txRef: step?.txRef ?? null,
+      error: step?.error ?? null,
+    })),
+  };
+}
+
+export async function advanceWorkflowRun({
+  run,
+  rule = {},
+  session = null,
+  market = {},
+  nowMs = Date.now(),
+  dispatchStepFn = null,
+} = {}) {
+  if (!run || !Array.isArray(run.steps)) {
+    throw new Error("Valid workflow run with steps array is required");
+  }
+
+  let cumulativeSpendWei = 0n;
+  const nextSteps = run.steps.map((s) => ({ ...s }));
+
+  for (const step of nextSteps) {
+    if (step.status === "completed") {
+      cumulativeSpendWei += BigInt(String(step.valueWei ?? "0"));
+    }
+  }
+
+  let nextStatus = "completed";
+  let activeIndex = nextSteps.findIndex((s) => s.status !== "completed");
+  if (activeIndex === -1) {
+    activeIndex = Math.max(0, nextSteps.length - 1);
+  }
+
+  for (let i = 0; i < nextSteps.length; i++) {
+    const step = nextSteps[i];
+    if (step.status === "completed") {
+      continue;
+    }
+
+    activeIndex = i;
+    const guard = evaluateExecutionPolicy({
+      rule,
+      session,
+      call: {
+        to: step.to,
+        valueWei: step.valueWei,
+        data: step.data,
+        chainId: step.chainId,
+        expectedOutWei: step.expectedOutWei,
+        amountOutMinimumWei: step.amountOutMinimumWei,
+        maxSlippageBps: step.maxSlippageBps,
+      },
+      market,
+      nowMs,
+      cumulativeSpendWei,
+      expectedOutWei: step.expectedOutWei,
+      amountOutMinimumWei: step.amountOutMinimumWei,
+      maxSlippageBps: step.maxSlippageBps,
+    });
+
+    if (!guard.allowed) {
+      step.status = "blocked";
+      step.error = guard.reason;
+      nextStatus = "paused_on_guard";
+      break;
+    }
+
+    step.error = null;
+    if (typeof dispatchStepFn === "function") {
+      try {
+        const res = await dispatchStepFn(step, i, nextSteps);
+        step.status = "completed";
+        step.txRef = res?.txRef ?? `0xwf_${i}_${nowMs}`;
+        cumulativeSpendWei += BigInt(String(step.valueWei ?? "0"));
+      } catch (err) {
+        step.status = "failed";
+        step.error = err?.message || "step_dispatch_failed";
+        nextStatus = "degraded_partial";
+        break;
+      }
+    } else {
+      step.status = "completed";
+      step.txRef = step.txRef ?? `0xsim_${i}_${nowMs}`;
+      cumulativeSpendWei += BigInt(String(step.valueWei ?? "0"));
+    }
+  }
+
+  if (nextStatus === "completed" && nextSteps.some((s) => s.status === "failed")) {
+    nextStatus = "degraded_partial";
+  } else if (nextStatus === "completed" && nextSteps.some((s) => s.status === "blocked")) {
+    nextStatus = "paused_on_guard";
+  }
+
+  return {
+    ...run,
+    status: nextStatus,
+    currentStepIndex: activeIndex,
+    updatedAt: new Date(nowMs).toISOString(),
+    steps: nextSteps,
+  };
+}
