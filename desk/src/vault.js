@@ -11,7 +11,9 @@ export function createVaultClient() {
   if (!config.rpcUrl || !config.vaultAddress) {
     throw new Error("Missing RPC_URL or VAULT_ADDRESS in desk/.env");
   }
-  const provider = new ethers.JsonRpcProvider(config.rpcUrl);
+  const chainId = Number(process.env.CHAIN_ID || 11155111);
+  const network = ethers.Network.from(chainId);
+  const provider = new ethers.JsonRpcProvider(config.rpcUrl, network, { staticNetwork: true });
   const signer = config.privateKey ? new ethers.Wallet(config.privateKey, provider) : null;
   const contract = new ethers.Contract(config.vaultAddress, VAULT_ABI, signer || provider);
   return { provider, signer, contract };

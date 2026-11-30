@@ -1,0 +1,25 @@
+{
+  "ruleId": "sepolia-capped-rebalance-v1",
+  "enabled": false,
+  "chainId": 11155111,
+  "vaultAddress": "0x3014f0ab6E4DD578628991542e3cFD1546f5efC9",
+  "settlement": {
+    "dexName": "sepolia-router-live",
+    "routerAddress": "0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E",
+    "tokenIn": "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14",
+    "tokenOut": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+    "maxSlippageBps": 100
+  },
+  "trigger": {
+    "driftThresholdBps": 200,
+    "targetAllocationBps": 500,
+    "requestedAmountWei": "1000000000000000"
+  },
+  "guardrails": {
+    "respectVaultMaxAllocation": true,
+    "hardCapWei": "5000000000000000",
+    "cooldownSeconds": 300,
+    "maxExecutionsPerDay": 12,
+    "sessionValidUntilUnix": 0
+  }
+}
