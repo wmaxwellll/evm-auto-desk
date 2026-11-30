@@ -18,6 +18,7 @@ import {
 import { createExecutionReceiptLedger } from "./executionReceiptLedger.js";
 import { createUnattendedTickLoopRunner } from "./unattendedTickLoopRunner.js";
 import { createDeviceGuardrailsController } from "./deviceGuardrailsController.js";
+import { evaluateLegSessionGuard } from "./sessionKeyEnforcement.js";
 
 export function deriveAppTradingViewState({
   runnerState = null,
@@ -228,9 +229,45 @@ export function createSeamlessTradingFacade({
   }
 
   
+  const liveSessionGuard = {
+    evaluateLeg: async ({ workflow, leg, nowMs }) => {
+      if (typeof evaluateLegSessionGuard === "function") {
+        const policy =
+          workflow?.sessionPolicy ||
+          workflow?.session ||
+          (typeof getViewState === "function" ? getViewState()?.sessionPolicy : null) ||
+          null;
+        if (policy && leg) {
+          return evaluateLegSessionGuard({ policy, leg, nowMs });
+        }
+      }
+      if (leg?.requiresApproval === true || leg?.outOfScope === true) {
+        return { allowed: false, reasons: ["OUT_OF_SCOPE_LEG"] };
+      }
+      return { allowed: true };
+    },
+  };
+
+  const liveGuardrailsAdapter = {
+    canExecute: async ({ runId, workflow, nowMs }) => {
+      if (guardrails && typeof guardrails.canExecute === "function") {
+        return guardrails.canExecute({ runId, workflow, nowMs });
+      }
+      if (guardrails && typeof guardrails.evaluate === "function") {
+        const res = await guardrails.evaluate({ runId, workflow, nowMs });
+        if (res && typeof res.allowed === "boolean") return res;
+        if (res && res.paused === true) {
+          return { allowed: false, reasons: res.reasons || ["GUARDRAILS_PAUSED"] };
+        }
+      }
+      return { allowed: true };
+    },
+  };
+
   const workflowRunner = createCrossChainWorkflowRunner({
     workflowEngine,
-    guardrails: typeof guardrails !== "undefined" ? guardrails : null,
+    sessionGuard: liveSessionGuard,
+    guardrails: liveGuardrailsAdapter,
     fallbackQueue: typeof fallbackQueue !== "undefined" ? fallbackQueue : null,
   });
 function buildViewSnapshot({ forceNonSyncing = false } = {}) {

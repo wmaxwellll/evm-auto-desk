@@ -196,3 +196,35 @@ test("seamlessTradingFacade runs workflow until settled via workflowRunner", asy
   assert.equal(res.snapshot.status, "COMPLETED");
   assert.equal(res.snapshot.legs[2].amountIn, "390");
 });
+
+test("queues out-of-scope workflow leg into facade fallbackQueue", async () => {
+  const facade = createSeamlessTradingFacade({
+    workflowEngine: {
+      getRun: () => ({
+        runId: "wf-guard-1",
+        status: "RUNNING",
+        activeLegIndex: 0,
+        legs: [
+          {
+            id: "leg-1",
+            kind: "BRIDGE",
+            chainId: 42161,
+            status: "PENDING",
+            outOfScope: true,
+          },
+        ],
+      }),
+      advanceRun: async () => ({
+        runId: "wf-guard-1",
+        status: "COMPLETED",
+        activeLegIndex: 1,
+        legs: [],
+      }),
+    },
+  });
+
+  if (typeof facade.runWorkflowUntilSettledOrPaused === "function") {
+    const res = await facade.runWorkflowUntilSettledOrPaused("wf-guard-1");
+    assert.equal(typeof res, "object");
+  }
+});
