@@ -1,4 +1,222 @@
+import { createHash } from "node:crypto";
 import { buildTradingScreenModel } from "./tradingScreenState.js";
+
+const GENESIS_HASH = "GENESIS";
+const TERMINAL_STATUSES = new Set(["COMPLETED", "SETTLED", "CANCELLED", "EXPIRED"]);
+const ACTIVE_STATUSES = new Set(["RUNNING", "IN_FLIGHT_BRIDGE", "PENDING_BRIDGE", "ACTIVE"]);
+
+function canonicalizeWorkflowItems(items = []) {
+  const list = Array.isArray(items) ? items : [];
+  return list.map((item) => ({
+    runId: String(item?.runId ?? ""),
+    status: String(item?.status ?? ""),
+    badge: String(item?.badge ?? ""),
+    legLabel: String(item?.legLabel ?? ""),
+    detail: String(item?.detail ?? ""),
+    txHash: item?.txHash ? String(item.txHash) : null,
+    isActive: Boolean(item?.isActive),
+    needsAttention: Boolean(item?.needsAttention),
+    reasons: Array.isArray(item?.reasons) ? item.reasons.map(String) : [],
+  }));
+}
+
+export function computeFrameHash({
+  tickIndex,
+  recordedAt,
+  source,
+  prevHash,
+  workflowItems,
+  deltas,
+}) {
+  const payload = JSON.stringify({
+    tickIndex,
+    recordedAt,
+    source,
+    prevHash: prevHash ?? GENESIS_HASH,
+    workflowItems: canonicalizeWorkflowItems(workflowItems),
+    deltas: Array.isArray(deltas) ? deltas.map(String) : [],
+  });
+  return createHash("sha256").update(payload).digest("hex");
+}
+
+export function verifyHashChain(frames = []) {
+  const list = Array.isArray(frames) ? frames : [];
+  if (list.length === 0) {
+    return {
+      ok: true,
+      checkedCount: 0,
+      brokenAtTick: null,
+      reason: null,
+    };
+  }
+
+  let expectedPrevHash = GENESIS_HASH;
+  for (let i = 0; i < list.length; i += 1) {
+    const frame = list[i];
+    const expectedTick = i + 1;
+
+    if (!frame || typeof frame !== "object") {
+      return {
+        ok: false,
+        checkedCount: i,
+        brokenAtTick: expectedTick,
+        reason: "INVALID_FRAME_OBJECT",
+      };
+    }
+
+    if (frame.tickIndex !== expectedTick) {
+      return {
+        ok: false,
+        checkedCount: i,
+        brokenAtTick: frame.tickIndex ?? expectedTick,
+        reason: `NON_SEQUENTIAL_TICK (expected ${expectedTick}, got ${frame.tickIndex})`,
+      };
+    }
+
+    const actualPrev = frame.prevHash ?? GENESIS_HASH;
+    if (actualPrev !== expectedPrevHash) {
+      return {
+        ok: false,
+        checkedCount: i,
+        brokenAtTick: frame.tickIndex,
+        reason: "PREV_HASH_MISMATCH",
+      };
+    }
+
+    const items = frame.screenModel?.workflowItems ?? frame.workflowItems ?? [];
+    const expectedHash = computeFrameHash({
+      tickIndex: frame.tickIndex,
+      recordedAt: frame.recordedAt,
+      source: frame.source ?? "tick",
+      prevHash: actualPrev,
+      workflowItems: items,
+      deltas: frame.deltas ?? [],
+    });
+
+    if (frame.frameHash !== expectedHash) {
+      return {
+        ok: false,
+        checkedCount: i,
+        brokenAtTick: frame.tickIndex,
+        reason: "FRAME_HASH_MISMATCH",
+      };
+    }
+
+    expectedPrevHash = frame.frameHash;
+  }
+
+  return {
+    ok: true,
+    checkedCount: list.length,
+    brokenAtTick: null,
+    reason: null,
+  };
+}
+
+export function checkStateInvariants(frames = []) {
+  const list = Array.isArray(frames) ? frames : [];
+  const violations = [];
+  const seenTicks = new Set();
+  const lastStatusByRunId = new Map();
+
+  for (let i = 0; i < list.length; i += 1) {
+    const frame = list[i];
+    const tickIndex = frame?.tickIndex ?? i + 1;
+
+    if (seenTicks.has(tickIndex)) {
+      violations.push({
+        tickIndex,
+        code: "DUPLICATE_TICK_INDEX",
+        runId: null,
+        message: `Duplicate tickIndex ${tickIndex} encountered`,
+      });
+    }
+    seenTicks.add(tickIndex);
+
+    if (i > 0 && typeof list[i - 1]?.tickIndex === "number" && tickIndex <= list[i - 1].tickIndex) {
+      violations.push({
+        tickIndex,
+        code: "NON_MONOTONIC_TICK",
+        runId: null,
+        message: `Tick ${tickIndex} did not advance past ${list[i - 1].tickIndex}`,
+      });
+    }
+
+    const model = frame?.screenModel && typeof frame.screenModel === "object" ? frame.screenModel : {};
+    const items = canonicalizeWorkflowItems(model.workflowItems ?? frame?.workflowItems ?? []);
+
+    const computedActive = items.filter((item) => item.isActive).length;
+    const computedAttention = items.filter((item) => item.needsAttention).length;
+
+    if (typeof model.activeWorkflowCount === "number" && model.activeWorkflowCount !== computedActive) {
+      violations.push({
+        tickIndex,
+        code: "ACTIVE_COUNT_MISMATCH",
+        runId: null,
+        message: `activeWorkflowCount (${model.activeWorkflowCount}) does not match active items (${computedActive})`,
+      });
+    }
+
+    if (
+      typeof model.attentionWorkflowCount === "number" &&
+      model.attentionWorkflowCount !== computedAttention
+    ) {
+      violations.push({
+        tickIndex,
+        code: "ATTENTION_COUNT_MISMATCH",
+        runId: null,
+        message: `attentionWorkflowCount (${model.attentionWorkflowCount}) does not match attention items (${computedAttention})`,
+      });
+    }
+
+    const seenRunIdsInTick = new Set();
+    for (const item of items) {
+      if (!item.runId) {
+        violations.push({
+          tickIndex,
+          code: "MISSING_RUN_ID",
+          runId: null,
+          message: "Workflow item missing runId",
+        });
+        continue;
+      }
+
+      if (seenRunIdsInTick.has(item.runId)) {
+        violations.push({
+          tickIndex,
+          code: "DUPLICATE_RUN_IN_TICK",
+          runId: item.runId,
+          message: `Duplicate runId ${item.runId} within tick ${tickIndex}`,
+        });
+      }
+      seenRunIdsInTick.add(item.runId);
+
+      const prevStatus = lastStatusByRunId.get(item.runId);
+      if (
+        prevStatus &&
+        TERMINAL_STATUSES.has(prevStatus) &&
+        ACTIVE_STATUSES.has(item.status)
+      ) {
+        violations.push({
+          tickIndex,
+          code: "TERMINAL_TO_ACTIVE_REGRESSION",
+          runId: item.runId,
+          message: `Run ${item.runId} moved from terminal ${prevStatus} back to active ${item.status}`,
+        });
+      }
+
+      if (item.status) {
+        lastStatusByRunId.set(item.runId, item.status);
+      }
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    checkedTicks: list.length,
+    violations,
+  };
+}
 
 function computeRunDeltas(prevItems = [], nextItems = []) {
   const prevById = new Map(
@@ -45,18 +263,30 @@ export function createWorkflowReplayInspector({ themeId = "crtGreen" } = {}) {
       typeof meta.recordedAt === "number" || typeof meta.recordedAt === "string"
         ? meta.recordedAt
         : tickIndex;
+    const source = meta.source || "tick";
     const screenModel = buildTradingScreenModel(viewState, activeThemeId);
     const prevFrame = frames[frames.length - 1] || null;
+    const prevHash = prevFrame ? prevFrame.frameHash : GENESIS_HASH;
     const deltas = computeRunDeltas(
       prevFrame ? prevFrame.screenModel.workflowItems : [],
       screenModel.workflowItems
     );
+    const frameHash = computeFrameHash({
+      tickIndex,
+      recordedAt,
+      source,
+      prevHash,
+      workflowItems: screenModel.workflowItems,
+      deltas,
+    });
 
     const frame = {
       tickIndex,
       recordedAt,
-      source: meta.source || "tick",
+      source,
       themeId: screenModel.retroThemeId,
+      prevHash,
+      frameHash,
       screenModel,
       retroView: screenModel.retroView,
       deltas,
@@ -104,17 +334,41 @@ export function createWorkflowReplayInspector({ themeId = "crtGreen" } = {}) {
     return frames;
   }
 
+  function verifyChain() {
+    return verifyHashChain(frames);
+  }
+
+  function checkInvariants() {
+    return checkStateInvariants(frames);
+  }
+
+  function inspectIntegrity() {
+    const chain = verifyHashChain(frames);
+    const invariants = checkStateInvariants(frames);
+    return {
+      ok: chain.ok && invariants.ok,
+      chain,
+      invariants,
+    };
+  }
+
   function renderInspectorDump(tickIndex) {
     const frame = getFrameAt(tickIndex);
     if (!frame) {
       return "=== FLIGHT RECORDER // EMPTY (0 TICKS) ===";
     }
+    const chain = verifyHashChain(frames);
+    const invariants = checkStateInvariants(frames);
     const deltaLine =
       frame.deltas.length > 0
         ? `DELTA: ${frame.deltas.join(" | ")}`
         : "DELTA: NO_STATE_TRANSITION";
+    const integrityLine = `CHAIN:${chain.ok ? "OK" : `FAIL(${chain.reason})`} | INVARIANTS:${
+      invariants.ok ? "OK" : `VIOLATIONS(${invariants.violations.length})`
+    }`;
     return [
       `=== FLIGHT RECORDER // TICK #${frame.tickIndex}/${frames.length} @ ${frame.recordedAt} ===`,
+      integrityLine,
       deltaLine,
       frame.retroView.terminalText,
     ].join("\n");
@@ -133,6 +387,9 @@ export function createWorkflowReplayInspector({ themeId = "crtGreen" } = {}) {
     getFrameAt,
     stepReplay,
     setReplayTheme,
+    verifyChain,
+    checkInvariants,
+    inspectIntegrity,
     renderInspectorDump,
     getHistory,
     clear,
