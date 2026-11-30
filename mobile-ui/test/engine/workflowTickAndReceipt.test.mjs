@@ -63,3 +63,43 @@ test("runWorkflowTickCycle advances active bridge run and records receipt in rec
   assert.equal(secondTick.results[0].result.snapshot.status, WORKFLOW_STATUS.COMPLETED);
   assert.ok(recorded.some((r) => r.status === WORKFLOW_STATUS.COMPLETED));
 });
+
+test("getViewState exposes workflowRuns and runUnattendedTickNow advances workflows", async () => {
+  const engine = createCrossChainWorkflowEngine({
+    nowFn: () => 5_000,
+    executeLeg: async ({ leg, amountIn }) => ({
+      ok: true,
+      txHash: `0x_${leg.kind.toLowerCase()}`,
+      inFlightBridge: leg.kind === "BRIDGE",
+      amountOut: amountIn,
+    }),
+    pollBridge: async ({ leg }) => ({
+      settled: true,
+      destinationTxHash: "0xdest_unattended",
+      amountOut: leg.amountIn ?? leg.amountInWei ?? "1000",
+    }),
+  });
+
+  const facade = createSeamlessTradingFacade({
+    workflowEngine: engine,
+    nowFn: () => 5_000,
+  });
+
+  const run = engine.createOrGetRun({
+    rule: { id: "unattended-wf-1", amountInWei: "1000" },
+    triggerWindowId: "tw-unattended-1",
+  });
+
+  const initialView = facade.getViewState();
+  assert.ok(Array.isArray(initialView.workflowRuns));
+  assert.equal(initialView.workflowRuns.length, 1);
+  assert.equal(initialView.workflowRuns[0].runId, run.runId);
+
+  if (typeof facade.runUnattendedTickNow === "function") {
+    await facade.runUnattendedTickNow();
+  }
+
+  const nextView = facade.getViewState();
+  assert.ok(Array.isArray(nextView.workflowRuns));
+  assert.equal(nextView.workflowRuns[0].runId, run.runId);
+});

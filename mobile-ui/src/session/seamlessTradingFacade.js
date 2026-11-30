@@ -800,6 +800,7 @@ function buildViewSnapshot({ forceNonSyncing = false } = {}) {
   function getViewState() {
     const loopState = resolveTickLoopState();
     return {
+      workflowRuns: typeof workflowEngine !== "undefined" && workflowEngine && typeof workflowEngine.listRuns === "function" ? workflowEngine.listRuns() : [],
       ...currentView,
       tickLoopState: loopState ? { ...loopState } : currentView.tickLoopState,
       liveBar: { ...currentView.liveBar },
