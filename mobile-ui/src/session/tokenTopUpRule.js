@@ -1,3 +1,6 @@
+export const DEFAULT_MAX_HOLD_MS = 300_000;
+export const DEFAULT_COOLDOWN_MS = 15_000;
+
 export function createTokenTopUpRule({
   id,
   walletId,
@@ -8,8 +11,10 @@ export function createTokenTopUpRule({
   topUpAmountRaw = "0",
   maxTopUpAmountRaw = "0",
   maxWindowSpendRaw = "0",
-  maxHoldMs = 0,
-  cooldownMs = 0,
+  maxHoldMs = DEFAULT_MAX_HOLD_MS,
+  cooldownMs = DEFAULT_COOLDOWN_MS,
+  maxHoldManual = false,
+  cooldownManual = false,
   enabled = true,
   loopEnabled = false,
   maxLoops = 0,
@@ -35,6 +40,9 @@ export function createTokenTopUpRule({
     throw new Error("Top-up rule requires a tokenAddress or NATIVE");
   }
 
+  const parsedHold = Math.max(0, Number(maxHoldMs ?? DEFAULT_MAX_HOLD_MS) || 0);
+  const parsedCooldown = Math.max(0, Number(cooldownMs ?? DEFAULT_COOLDOWN_MS) || 0);
+
   return {
     id: cleanId,
     kind: "TOKEN_TOP_UP",
@@ -46,14 +54,37 @@ export function createTokenTopUpRule({
     topUpAmountRaw: BigInt(topUpAmountRaw).toString(),
     maxTopUpAmountRaw: BigInt(maxTopUpAmountRaw).toString(),
     maxWindowSpendRaw: BigInt(maxWindowSpendRaw).toString(),
-    maxHoldMs: Math.max(0, Number(maxHoldMs || 0)),
-    cooldownMs: Math.max(0, Number(cooldownMs || 0)),
+    maxHoldMs: parsedHold,
+    cooldownMs: parsedCooldown,
+    defaultMaxHoldMs: DEFAULT_MAX_HOLD_MS,
+    defaultCooldownMs: DEFAULT_COOLDOWN_MS,
+    manualTiming: {
+      maxHoldManual: Boolean(maxHoldManual),
+      cooldownManual: Boolean(cooldownManual),
+    },
     enabled: Boolean(enabled),
     loop: {
       enabled: Boolean(loopEnabled),
       maxLoops: cleanMaxLoops,
       maxTotalLoopSpendRaw: BigInt(maxTotalLoopSpendRaw).toString(),
     },
+  };
+}
+
+export function resolveEffectiveTiming(rule) {
+  const manual = rule?.manualTiming || { maxHoldManual: false, cooldownManual: false };
+  const effectiveMaxHoldMs = manual.maxHoldManual
+    ? Math.max(0, Number(rule?.maxHoldMs ?? 0) || 0)
+    : Math.max(0, Number(rule?.defaultMaxHoldMs ?? DEFAULT_MAX_HOLD_MS) || 0);
+  const effectiveCooldownMs = manual.cooldownManual
+    ? Math.max(0, Number(rule?.cooldownMs ?? 0) || 0)
+    : Math.max(0, Number(rule?.defaultCooldownMs ?? DEFAULT_COOLDOWN_MS) || 0);
+
+  return {
+    effectiveMaxHoldMs,
+    effectiveCooldownMs,
+    maxHoldManual: Boolean(manual.maxHoldManual),
+    cooldownManual: Boolean(manual.cooldownManual),
   };
 }
 
@@ -86,8 +117,8 @@ export function evaluateTokenTopUpRule(
   const loopCount = Math.max(0, Number(completedLoops || 0));
   const totalLoopSpent = BigInt(totalLoopSpendRaw || "0");
   const maxTotalLoopSpend = BigInt(loopConfig.maxTotalLoopSpendRaw || "0");
-  const maxHold = Math.max(0, Number(rule.maxHoldMs || 0));
-  const cooldown = Math.max(0, Number(rule.cooldownMs || 0));
+  const { effectiveMaxHoldMs, effectiveCooldownMs, maxHoldManual, cooldownManual } =
+    resolveEffectiveTiming(rule);
   const now = Number(nowMs);
 
   if (!rule.enabled) {
@@ -106,7 +137,12 @@ export function evaluateTokenTopUpRule(
   } else if (loopCount > 0) {
     reasons.push("TRADING_LOOP_NOT_ENABLED");
   }
-  if (heldSinceMs !== null && heldSinceMs !== undefined && maxHold > 0 && now - Number(heldSinceMs) > maxHold) {
+  if (
+    heldSinceMs !== null &&
+    heldSinceMs !== undefined &&
+    effectiveMaxHoldMs > 0 &&
+    now - Number(heldSinceMs) > effectiveMaxHoldMs
+  ) {
     reasons.push("MAX_HOLD_EXCEEDED");
   }
   if (Array.isArray(allowedChainIds) && !allowedChainIds.map(Number).includes(Number(rule.chainId))) {
@@ -130,7 +166,12 @@ export function evaluateTokenTopUpRule(
   if (maxWindow > 0n && spentWindow + topUpAmt > maxWindow) {
     reasons.push("EXCEEDS_WINDOW_SPEND_CAP");
   }
-  if (lastTopUpAtMs !== null && lastTopUpAtMs !== undefined && cooldown > 0 && now - Number(lastTopUpAtMs) < cooldown) {
+  if (
+    lastTopUpAtMs !== null &&
+    lastTopUpAtMs !== undefined &&
+    effectiveCooldownMs > 0 &&
+    now - Number(lastTopUpAtMs) < effectiveCooldownMs
+  ) {
     reasons.push("TOP_UP_COOLDOWN_ACTIVE");
   }
 
@@ -142,8 +183,10 @@ export function evaluateTokenTopUpRule(
     chainId: rule.chainId,
     tokenAddress: rule.tokenAddress,
     topUpAmountRaw: topUpAmt.toString(),
-    maxHoldMs: maxHold,
-    cooldownMs: cooldown,
+    maxHoldMs: effectiveMaxHoldMs,
+    cooldownMs: effectiveCooldownMs,
+    maxHoldManual,
+    cooldownManual,
     loopEnabled: Boolean(loopConfig.enabled),
   };
 }
