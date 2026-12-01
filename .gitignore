@@ -5,3 +5,13 @@ contracts/out/
 contracts/cache/
 android-app/.gradle/
 android-app/app/build/
+
+# Android release signing & build artifacts
+*.jks
+*.keystore
+*.p12
+*.pfx
+android-app/keystore.properties
+keystore.properties
+*.aab
+*.apk

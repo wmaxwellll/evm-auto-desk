@@ -1,0 +1,157 @@
+import { evaluateRule } from "../engine/ruleEvaluator.js";
+import { validateSessionPermission } from "../session/sessionKeyClient.js";
+
+function parseNonNegativeBigInt(raw, label) {
+  if (raw === null || raw === undefined || raw === "") {
+    return 0n;
+  }
+  const value = BigInt(String(raw));
+  if (value < 0n) {
+    throw new Error(`${label} cannot be negative`);
+  }
+  return value;
+}
+
+export function preflightExecution({
+  rule,
+  marketContext,
+  session,
+  amountWei = "0",
+  targetContract = null,
+  nowMs = Date.now(),
+}) {
+  const ruleResult = evaluateRule(rule, marketContext, nowMs);
+  if (!ruleResult.matched) {
+    return {
+      allowed: false,
+      stage: "rule_evaluation",
+      reason: ruleResult.reason,
+      ruleResult,
+    };
+  }
+
+  const sessionResult = validateSessionPermission(session, nowMs);
+  if (!sessionResult.valid) {
+    return {
+      allowed: false,
+      stage: "session_permission",
+      reason: sessionResult.reason,
+      ruleResult,
+      sessionResult,
+    };
+  }
+
+  if (
+    rule?.chainId != null &&
+    session?.chainId != null &&
+    Number(rule.chainId) !== Number(session.chainId)
+  ) {
+    return {
+      allowed: false,
+      stage: "chain_mismatch",
+      reason: `Rule chainId (${rule.chainId}) does not match session chainId (${session.chainId})`,
+      ruleResult,
+      sessionResult,
+    };
+  }
+
+  const allowedTargets = Array.isArray(session?.allowedTargets)
+    ? session.allowedTargets.map((addr) => String(addr).toLowerCase())
+    : [];
+
+  if (targetContract && allowedTargets.length > 0) {
+    const normalizedTarget = String(targetContract).toLowerCase();
+    if (!allowedTargets.includes(normalizedTarget)) {
+      return {
+        allowed: false,
+        stage: "target_allowlist",
+        reason: `Target contract ${targetContract} is not in session allowedTargets`,
+        ruleResult,
+        sessionResult,
+      };
+    }
+  }
+
+  const requestedSpend = parseNonNegativeBigInt(amountWei, "amountWei");
+  const spendLimit = parseNonNegativeBigInt(session?.spendLimitWei, "spendLimitWei");
+
+  if (spendLimit > 0n && requestedSpend > spendLimit) {
+    return {
+      allowed: false,
+      stage: "spend_cap",
+      reason: `Requested amount (${requestedSpend.toString()} wei) exceeds session spendLimitWei (${spendLimit.toString()} wei)`,
+      ruleResult,
+      sessionResult,
+    };
+  }
+
+  return {
+    allowed: true,
+    stage: "ready",
+    reason: "Rule matched and session permission guards passed",
+    ruleResult,
+    sessionResult,
+    normalizedAmountWei: requestedSpend.toString(),
+  };
+}
+
+export async function executeSwapPlan({
+  rule,
+  marketContext,
+  session,
+  plan,
+  executorFn = null,
+  dryRun = true,
+  nowMs = Date.now(),
+}) {
+  const preflight = preflightExecution({
+    rule,
+    marketContext,
+    session,
+    amountWei: plan?.amountWei ?? "0",
+    targetContract: plan?.targetContract ?? null,
+    nowMs,
+  });
+
+  if (!preflight.allowed) {
+    return {
+      executed: false,
+      mode: dryRun ? "dry_run" : "blocked",
+      preflight,
+      txHash: null,
+    };
+  }
+
+  const executionPayload = {
+    ruleId: rule?.id ?? rule?.ruleId ?? "unknown-rule",
+    chainId: Number(rule?.chainId ?? session?.chainId ?? 8453),
+    account: session.account,
+    sessionMode: session.mode,
+    actionType: rule?.action?.type ?? plan?.actionType ?? "SWAP",
+    amountWei: preflight.normalizedAmountWei,
+    targetContract: plan?.targetContract ?? null,
+    calldata: plan?.calldata ?? "0x",
+    timestamp: new Date(nowMs).toISOString(),
+  };
+
+  if (dryRun || typeof executorFn !== "function") {
+    return {
+      executed: false,
+      mode: "dry_run",
+      preflight,
+      payload: executionPayload,
+      txHash: null,
+    };
+  }
+
+  const result = await executorFn(executionPayload);
+
+  return {
+    executed: true,
+    mode: "live",
+    preflight,
+    payload: executionPayload,
+    txHash: result?.txHash ?? result?.hash ?? null,
+    rawResult: result ?? null,
+  };
+}
